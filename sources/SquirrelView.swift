@@ -66,10 +66,6 @@ final class SquirrelView: NSView {
   var textLayoutManager: NSTextLayoutManager {
     textView.textLayoutManager!
   }
-  @available(macOS 12.0, *)
-  var textContentStorage: NSTextContentStorage {
-    textView.textContentStorage!
-  }
   var textContainer: NSTextContainer {
     textView.textContainer!
   }
@@ -121,7 +117,7 @@ final class SquirrelView: NSView {
     // swiftlint:disable:next identifier_name
     var x0 = CGFloat.infinity, x1 = -CGFloat.infinity, y0 = CGFloat.infinity, y1 = -CGFloat.infinity
     for range in ranges {
-      let rect = contentRect(forRange: range)
+      let rect = self.contentRect(forRange: range)
       if !nearEmpty(rect) {
         x0 = min(rect.minX, x0)
         x1 = max(rect.maxX, x1)
