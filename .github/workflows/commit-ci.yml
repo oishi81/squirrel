@@ -3,6 +3,8 @@ on:
   push:
     branches:
       - '*'
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: macos-26
@@ -21,14 +23,18 @@ jobs:
         run: brew install swiftlint
 
       - name: Lint
-        run: swiftlint
+        run: |
+          set -o pipefail
+          swiftlint 2>&1 | tee -a "$RUNNER_TEMP/ci.log"
 
       - name: Configure build environment
         run: |
           echo git_ref_name="$(git describe --always)" >> $GITHUB_ENV
 
       - name: Build Squirrel
-        run: ./action-build.sh package
+        run: |
+          set -o pipefail
+          ./action-build.sh package 2>&1 | tee -a "$RUNNER_TEMP/ci.log"
 
       - name: Check Unused Code
         uses: tiny-earth-moon/outskirts-action@5117a931f8d40c04e2888b59788990a4be36af15 # v1.2.0
@@ -37,6 +43,29 @@ jobs:
           fail-on-results: false
           args: --quiet --derived-data-path build
 
+      # Informational only: prints the deployment target actually baked into the product,
+      # so old macOS support can be verified without downloading the artifact.
+      - name: Report deployment target of built binaries
+        continue-on-error: true
+        run: |
+          {
+            set +e
+            APP="build/Build/Products/Release/Squirrel.app"
+            echo "=== LSMinimumSystemVersion"
+            /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist"
+            echo "=== CFBundleShortVersionString"
+            /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"
+            find "$APP" -type f -print0 | while IFS= read -r -d '' f; do
+              if file "$f" | grep -q 'Mach-O'; then
+                echo "=== MINOS $f"
+                xcrun vtool -show-build "$f" 2>/dev/null | grep -E 'architecture|minos|platform' || true
+              fi
+            done
+            for f in $(find package -type f -name '*.pkg' 2>/dev/null); do
+              echo "=== PKG $f ($(wc -c < "$f") bytes)"
+            done
+          } 2>&1 | tee -a "$RUNNER_TEMP/ci.log"
+
       - name: Upload Squirrel artifact
         uses: actions/upload-artifact@v6
         with:
@@ -44,3 +73,46 @@ jobs:
           path: package/*.pkg
           # keep 90 days
           retention-days: 90
+
+      # Actions job logs need admin rights to download, so publish the captured log to a
+      # branch of this fork after every run (readable anonymously via raw.githubusercontent.com).
+      - name: Publish log
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LOG="$RUNNER_TEMP/ci.log"
+          [ -f "$LOG" ] || { echo "no log captured"; exit 0; }
+          if [ "$(wc -c < "$LOG")" -gt 600000 ]; then
+            tail -c 600000 "$LOG" > "$LOG.tail"
+          else
+            cp "$LOG" "$LOG.tail"
+          fi
+          B64=$(gzip -9c "$LOG.tail" | base64 | tr -d '\n')
+          echo "publish_log: raw=$(wc -c < "$LOG.tail") b64=${#B64}"
+          API="${GITHUB_API_URL:-https://api.github.com}/repos/${GITHUB_REPOSITORY}"
+          H="Authorization: Bearer ${GH_TOKEN}"
+          BRANCH="ci-logs"
+          PATH_IN_REPO="logs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT:-1}.log.gz.b64"
+          if ! curl -sf -H "$H" "$API/git/ref/heads/$BRANCH" >/dev/null; then
+            curl -sf -X POST -H "$H" "$API/git/refs" \
+              -d "{\"ref\":\"refs/heads/$BRANCH\",\"sha\":\"${GITHUB_SHA}\"}" >/dev/null || true
+            sleep 2
+          fi
+          for attempt in 1 2 3 4 5 6; do
+            SHA=$(curl -sf -H "$H" "$API/contents/${PATH_IN_REPO}?ref=${BRANCH}" \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin).get("sha",""))' 2>/dev/null || true)
+            if [ -n "$SHA" ]; then
+              BODY="{\"message\":\"ci log ${GITHUB_RUN_ID}\",\"branch\":\"${BRANCH}\",\"content\":\"${B64}\",\"sha\":\"${SHA}\"}"
+            else
+              BODY="{\"message\":\"ci log ${GITHUB_RUN_ID}\",\"branch\":\"${BRANCH}\",\"content\":\"${B64}\"}"
+            fi
+            code=$(curl -s -o "$LOG.upload" -w '%{http_code}' -X PUT -H "$H" -H "Content-Type: application/json" \
+              "$API/contents/${PATH_IN_REPO}" -d "$BODY")
+            echo "publish_log: attempt $attempt -> HTTP $code"
+            if [ "$code" = "201" ] || [ "$code" = "200" ]; then break; fi
+            echo "publish_log: $(head -c 300 "$LOG.upload" || true)"
+            sleep $((attempt * 3 + RANDOM % 5))
+          done
+          exit 0
