@@ -2,7 +2,9 @@ name: commit ci
 on:
   push:
     branches:
-      - '*'
+      # GitHub 的分支过滤器里 '*' 不匹配 '/'，原来的 '*' 会让 feat/macos-10.15 这类
+      # 带斜杠的分支永远不触发 CI → 用 '**' 覆盖所有分支。
+      - '**'
 permissions:
   contents: write
 jobs:
