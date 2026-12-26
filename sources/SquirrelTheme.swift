@@ -188,11 +188,11 @@ final class SquirrelTheme {
       _candidateFormat
     } set {
       var newTemplate = newValue
-      if newTemplate.contains(/%@/) {
-        newTemplate.replace(/%@/, with: "[candidate] [comment]")
+      if newTemplate.contains("%@") {
+        newTemplate = newTemplate.replacingOccurrences(of: "%@", with: "[candidate] [comment]")
       }
-      if newTemplate.contains(/%c/) {
-        newTemplate.replace(/%c/, with: "[label]")
+      if newTemplate.contains("%c") {
+        newTemplate = newTemplate.replacingOccurrences(of: "%c", with: "[label]")
       }
       _candidateFormat = newTemplate
     }
@@ -327,18 +327,21 @@ private extension SquirrelTheme {
     let fontStrings = fontString.split(separator: ",")
     var fonts = [NSFont]()
     for string in fontStrings {
-      if let matchedFontName = try? /^\s*(.+)-([^-]+)\s*$/.firstMatch(in: string) {
-        let family = String(matchedFontName.output.1)
-        let style = String(matchedFontName.output.2)
-        if seenFontFamilies.contains(family) { continue }
-        let fontDescriptor = NSFontDescriptor(fontAttributes: [.family: family, .face: style])
-        if let font = NSFont(descriptor: fontDescriptor, size: Self.defaultFontSize) {
-          fonts.append(font)
-          seenFontFamilies.insert(family)
-          continue
+      let trimmedFontString = string.trimmingCharacters(in: .whitespacesAndNewlines)
+      if let dashIndex = trimmedFontString.lastIndex(of: "-"), dashIndex > trimmedFontString.startIndex {
+        let family = String(trimmedFontString[..<dashIndex])
+        let style = String(trimmedFontString[trimmedFontString.index(after: dashIndex)...])
+        if !family.isEmpty && !style.isEmpty && !style.contains("-") {
+          if seenFontFamilies.contains(family) { continue }
+          let fontDescriptor = NSFontDescriptor(fontAttributes: [.family: family, .face: style])
+          if let font = NSFont(descriptor: fontDescriptor, size: Self.defaultFontSize) {
+            fonts.append(font)
+            seenFontFamilies.insert(family)
+            continue
+          }
         }
       }
-      let fontName = string.trimmingCharacters(in: .whitespaces)
+      let fontName = trimmedFontString
       if seenFontFamilies.contains(fontName) { continue }
       let fontDescriptor = NSFontDescriptor(fontAttributes: [.name: fontName])
       if let font = NSFont(descriptor: fontDescriptor, size: Self.defaultFontSize) {

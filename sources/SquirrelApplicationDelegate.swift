@@ -317,7 +317,7 @@ private func notificationHandler(contextObject: UnsafeMutableRawPointer?, sessio
             let eqIndex = messageValue.firstIndex(of: "="), messageValue.first == "_" {
     let key = String(messageValue[..<eqIndex])
     let value = String(messageValue[messageValue.index(after: eqIndex)...])
-    Task.detached { @MainActor in
+    DispatchQueue.main.async {
       do {
         try delegate.panel?.inputController?.handleReservedProperty(key: key, value: value, for: sessionId)
       } catch {
@@ -327,11 +327,12 @@ private func notificationHandler(contextObject: UnsafeMutableRawPointer?, sessio
     return
   }
 
-  if delegate.enableNotifications {
-    if messageType == "schema", let messageValue = messageValue, let schemaName = try? /^[^\/]*\/(.*)$/.firstMatch(in: messageValue)?.output.1 {
-      delegate.showStatusMessage(msgTextLong: String(schemaName), msgTextShort: String(schemaName))
-      return
-    }
+  if delegate.enableNotifications, messageType == "schema", let messageValue = messageValue,
+     let firstLine = messageValue.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first,
+     let slashIndex = firstLine.firstIndex(of: "/") {
+    let schemaName = String(firstLine[firstLine.index(after: slashIndex)...])
+    delegate.showStatusMessage(msgTextLong: schemaName, msgTextShort: schemaName)
+    return
   }
 }
 

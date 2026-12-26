@@ -209,7 +209,7 @@ final class SquirrelPanel: NSPanel {
       let labelAttrs = i == index ? theme.labelHighlightedAttrs : theme.labelAttrs
       var commentAttrs = i == index ? theme.commentHighlightedAttrs : theme.commentAttrs
 
-      let label = if theme.candidateFormat.contains(/\[label\]/) {
+      let label = if theme.candidateFormat.contains("[label]") {
         if labels.count > 1 && i < labels.count {
           labels[i]
         } else if labels.count == 1 && i < labels.first!.count {
@@ -263,7 +263,7 @@ final class SquirrelPanel: NSPanel {
         paragraphStyleCandidate.paragraphSpacingBefore -= theme.linespace
         paragraphStyleCandidate.lineSpacing = theme.linespace
       }
-      if !linear, let labelEnd = labeledLine.string.firstMatch(of: /\[(candidate|comment)\]/)?.range.lowerBound {
+      if !linear, let labelEnd = labeledLine.string.range(of: "\\[(candidate|comment)\\]", options: .regularExpression)?.lowerBound {
         let labelString = labeledLine.attributedSubstring(from: NSRange(location: 0, length: labelEnd.utf16Offset(in: labeledLine.string)))
         let labelWidth = labelString.boundingRect(with: .zero, options: [.usesLineFragmentOrigin]).width
         paragraphStyleCandidate.headIndent = labelWidth
@@ -274,14 +274,13 @@ final class SquirrelPanel: NSPanel {
       text.append(line)
     }
 
-    view.textView.textContentStorage?.attributedString = text
-    view.textView.setLayoutOrientation(vertical ? .vertical : .horizontal)
+    view.setAttributedText(text, vertical: vertical)
 
-    // Force TextKit 2 layout before measuring wrapped text and highlight bounds.
+    // Force text layout before measuring wrapped text and highlight bounds.
     let textWidth = maxTextWidth()
     let maxTextHeight = vertical ? screenRect.width - theme.edgeInset.width * 2 : screenRect.height - theme.edgeInset.height * 2
     view.textContainer.size = NSSize(width: textWidth, height: maxTextHeight)
-    view.textLayoutManager.ensureLayout(for: view.textLayoutManager.documentRange)
+    view.ensureLayout()
 
     // Keep very tall wrapped text from auto-scrolling past the first line.
     view.textView.scrollToBeginningOfDocument(nil)
@@ -370,7 +369,7 @@ private extension SquirrelPanel {
     view.textContainer.widthTracksTextView = false
     view.textContainer.heightTracksTextView = false
 
-    view.textLayoutManager.ensureLayout(for: view.textLayoutManager.documentRange)
+    view.ensureLayout()
     view.textView.bounds.origin = .zero
 
     var contentRect = view.contentRect
@@ -407,7 +406,7 @@ private extension SquirrelPanel {
       if optimalTextWidth > textWidth {
         textWidth = optimalTextWidth
         view.textContainer.size = NSSize(width: textWidth, height: .greatestFiniteMagnitude)
-        view.textLayoutManager.ensureLayout(for: view.textLayoutManager.documentRange)
+        view.ensureLayout()
 
         contentRect = view.contentRect
 
@@ -461,9 +460,11 @@ private extension SquirrelPanel {
           panelRect.origin.y = position.maxY + SquirrelTheme.offsetHeight
         }
         panelRect.origin.x = position.minX - panelRect.width - SquirrelTheme.offsetHeight
-        if view.preeditRange.length > 0, let preeditTextRange = view.convert(range: view.preeditRange) {
-          let preeditRect = view.contentRect(range: preeditTextRange)
-          panelRect.origin.x += preeditRect.height + theme.edgeInset.width
+        if view.preeditRange.length > 0 {
+          let preeditRect = view.contentRect(forRange: view.preeditRange)
+          if !preeditRect.isEmpty {
+            panelRect.origin.x += preeditRect.height + theme.edgeInset.width
+          }
         }
       } else {
         panelRect.origin = NSPoint(x: position.minX - theme.pagingOffset, y: position.minY - SquirrelTheme.offsetHeight - panelRect.height)
@@ -524,8 +525,7 @@ private extension SquirrelPanel {
     let theme = view.currentTheme
     let text = NSMutableAttributedString(string: message, attributes: theme.attrs)
     text.addAttribute(.paragraphStyle, value: theme.paragraphStyle, range: NSRange(location: 0, length: text.length))
-    view.textContentStorage.attributedString = text
-    view.textView.setLayoutOrientation(vertical ? .vertical : .horizontal)
+    view.setAttributedText(text, vertical: vertical)
     view.drawView(candidateRanges: [NSRange(location: 0, length: text.length)], hilightedIndex: -1,
                   preeditRange: .empty, highlightedPreeditRange: .empty, canPageUp: false, canPageDown: false)
     show()
@@ -538,9 +538,19 @@ private extension SquirrelPanel {
 
   func replace(placeholder: String, in text: NSMutableAttributedString, with replacement: NSAttributedString) {
     let string = text.string
-    for range in string.ranges(of: placeholder).reversed() {
+    for range in ranges(of: placeholder, in: string).reversed() {
       text.replaceCharacters(in: convert(range: range, in: string), with: replacement)
     }
+  }
+
+  func ranges(of placeholder: String, in string: String) -> [Range<String.Index>] {
+    var found = [Range<String.Index>]()
+    var searchStart = string.startIndex
+    while searchStart < string.endIndex, let range = string.range(of: placeholder, range: searchStart..<string.endIndex) {
+      found.append(range)
+      searchStart = range.upperBound
+    }
+    return found
   }
 
   func preventLineBreaks(in text: NSMutableAttributedString) {

@@ -7,7 +7,10 @@
 
 import AppKit
 
-private class SquirrelLayoutDelegate: NSObject, NSTextLayoutManagerDelegate {
+private class SquirrelLayoutDelegate: NSObject {}
+
+@available(macOS 12.0, *)
+extension SquirrelLayoutDelegate: NSTextLayoutManagerDelegate {
   func textLayoutManager(_ textLayoutManager: NSTextLayoutManager, shouldBreakLineBefore location: any NSTextLocation, hyphenating: Bool) -> Bool {
     let index = textLayoutManager.offset(from: textLayoutManager.documentRange.location, to: location)
     if let attributes = textLayoutManager.textContainer?.textView?.textContentStorage?.attributedString?.attributes(at: index, effectiveRange: nil),
@@ -15,6 +18,22 @@ private class SquirrelLayoutDelegate: NSObject, NSTextLayoutManagerDelegate {
       return false
     }
     return true
+  }
+}
+
+// TextKit 1 counterpart of SquirrelLayoutDelegate, for macOS 11 and older, where no line may break before a "noBreak" character.
+private class SquirrelLayoutManagerDelegate: NSObject, NSLayoutManagerDelegate {
+  func layoutManager(_ layoutManager: NSLayoutManager, shouldBreakLineByWordBeforeCharacterAt charIndex: Int) -> Bool {
+    !isNoBreak(at: charIndex, in: layoutManager)
+  }
+
+  func layoutManager(_ layoutManager: NSLayoutManager, shouldBreakLineByHyphenatingBeforeCharacterAt charIndex: Int) -> Bool {
+    !isNoBreak(at: charIndex, in: layoutManager)
+  }
+
+  private func isNoBreak(at charIndex: Int, in layoutManager: NSLayoutManager) -> Bool {
+    guard let storage = layoutManager.textStorage, charIndex >= 0, charIndex < storage.length else { return false }
+    return (storage.attribute(.noBreak, at: charIndex, effectiveRange: nil) as? Bool) ?? false
   }
 }
 
@@ -26,6 +45,7 @@ final class SquirrelView: NSView {
   let textView: NSTextView
 
   private let squirrelLayoutDelegate: SquirrelLayoutDelegate
+  private let squirrelLayoutManagerDelegate: SquirrelLayoutManagerDelegate
   var candidateRanges: [NSRange] = []
   var hilightedIndex = 0
   var preeditRange: NSRange = .empty
@@ -42,24 +62,34 @@ final class SquirrelView: NSView {
   var currentTheme: SquirrelTheme {
     if isDark && darkTheme.available { darkTheme } else { lightTheme }
   }
+  @available(macOS 12.0, *)
   var textLayoutManager: NSTextLayoutManager {
     textView.textLayoutManager!
   }
+  @available(macOS 12.0, *)
   var textContentStorage: NSTextContentStorage {
     textView.textContentStorage!
   }
   var textContainer: NSTextContainer {
-    textLayoutManager.textContainer!
+    textView.textContainer!
   }
 
   override init(frame frameRect: NSRect) {
     squirrelLayoutDelegate = SquirrelLayoutDelegate()
+    squirrelLayoutManagerDelegate = SquirrelLayoutManagerDelegate()
     textView = NSTextView(frame: frameRect)
     textView.drawsBackground = false
     textView.isEditable = false
     textView.isSelectable = false
-    textView.textLayoutManager?.delegate = squirrelLayoutDelegate
     super.init(frame: frameRect)
+    if #available(macOS 12.0, *) {
+      textView.textLayoutManager?.delegate = squirrelLayoutDelegate
+    } else {
+      // TextKit 1 stack: never touch `textLayoutManager` here, the container is owned by the layout manager.
+      textView.layoutManager?.delegate = squirrelLayoutManagerDelegate
+      textView.textContainer?.widthTracksTextView = false
+      textView.textContainer?.heightTracksTextView = false
+    }
     textContainer.lineFragmentPadding = 0
     self.wantsLayer = true
     self.layer?.masksToBounds = true
@@ -75,6 +105,7 @@ final class SquirrelView: NSView {
     NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
   }
 
+  @available(macOS 12.0, *)
   func convert(range: NSRange) -> NSTextRange? {
     guard range != .empty else { return nil }
     guard let startLocation = textLayoutManager.location(textLayoutManager.documentRange.location, offsetBy: range.location) else { return nil }
@@ -90,8 +121,8 @@ final class SquirrelView: NSView {
     // swiftlint:disable:next identifier_name
     var x0 = CGFloat.infinity, x1 = -CGFloat.infinity, y0 = CGFloat.infinity, y1 = -CGFloat.infinity
     for range in ranges {
-      if let textRange = convert(range: range) {
-        let rect = contentRect(range: textRange)
+      let rect = contentRect(forRange: range)
+      if !nearEmpty(rect) {
         x0 = min(rect.minX, x0)
         x1 = max(rect.maxX, x1)
         y0 = min(rect.minY, y0)
@@ -102,7 +133,8 @@ final class SquirrelView: NSView {
     return NSRect(x: min(0, x0), y: min(0, y0), width: x1 - min(0, x0), height: y1 - min(0, y0))
   }
 
-  func contentRect(range: NSTextRange) -> NSRect {
+  @available(macOS 12.0, *)
+  func contentRect(forTextRange range: NSTextRange) -> NSRect {
     // swiftlint:disable:next identifier_name
     var x0 = CGFloat.infinity, x1 = -CGFloat.infinity, y0 = CGFloat.infinity, y1 = -CGFloat.infinity
     textLayoutManager.enumerateTextSegments(in: range, type: .selection, options: [.rangeNotRequired]) { _, rect, _, _ in
@@ -112,6 +144,7 @@ final class SquirrelView: NSView {
       y1 = max(rect.maxY, y1)
       return true
     }
+    if x1 == -CGFloat.infinity { return .zero }
     return NSRect(x: x0, y: y0, width: x1-x0, height: y1-y0)
   }
 
@@ -140,18 +173,21 @@ final class SquirrelView: NSView {
     let backgroundRect = containingRect
 
     var preeditRect = NSRect.zero
-    if preeditRange.length > 0, let preeditTextRange = convert(range: preeditRange) {
-      preeditRect = contentRect(range: preeditTextRange)
-      preeditRect.size.width = backgroundRect.size.width
-      preeditRect.size.height += theme.edgeInset.height + theme.preeditLinespace / 2 + theme.hilitedCornerRadius / 2
-      preeditRect.origin = backgroundRect.origin
-      if candidateRanges.count == 0 {
-        preeditRect.size.height += theme.edgeInset.height - theme.preeditLinespace / 2 - theme.hilitedCornerRadius / 2
-      }
-      containingRect.size.height -= preeditRect.size.height
-      containingRect.origin.y += preeditRect.size.height
-      if theme.preeditBackgroundColor != nil {
-        preeditPath = drawSmoothLines(rectVertex(of: preeditRect), straightCorner: Set(), alpha: 0, beta: 0)
+    if preeditRange.length > 0 {
+      let preeditContentRect = contentRect(forRange: preeditRange)
+      if !nearEmpty(preeditContentRect) {
+        preeditRect = preeditContentRect
+        preeditRect.size.width = backgroundRect.size.width
+        preeditRect.size.height += theme.edgeInset.height + theme.preeditLinespace / 2 + theme.hilitedCornerRadius / 2
+        preeditRect.origin = backgroundRect.origin
+        if candidateRanges.count == 0 {
+          preeditRect.size.height += theme.edgeInset.height - theme.preeditLinespace / 2 - theme.hilitedCornerRadius / 2
+        }
+        containingRect.size.height -= preeditRect.size.height
+        containingRect.origin.y += preeditRect.size.height
+        if theme.preeditBackgroundColor != nil {
+          preeditPath = drawSmoothLines(rectVertex(of: preeditRect), straightCorner: Set(), alpha: 0, beta: 0)
+        }
       }
     }
 
@@ -176,7 +212,8 @@ final class SquirrelView: NSView {
       }
     }
 
-    if (highlightedPreeditRange.length > 0) && (theme.highlightedPreeditColor != nil), let highlightedPreeditTextRange = convert(range: highlightedPreeditRange) {
+    if (highlightedPreeditRange.length > 0) && (theme.highlightedPreeditColor != nil) {
+      let highlightedPreeditTextRange = highlightedPreeditRange
       var innerBox = preeditRect
       innerBox.size.width -= (theme.edgeInset.width + 1) * 2
       innerBox.origin.x += theme.edgeInset.width + 1
@@ -301,7 +338,6 @@ final class SquirrelView: NSView {
   }
 
   func click(at clickPoint: NSPoint) -> (Int?, Int?, Bool?) {
-    var index = 0
     var candidateIndex: Int?
     var preeditIndex: Int?
     if let downPath = self.downPath, downPath.contains(clickPoint) {
@@ -311,29 +347,19 @@ final class SquirrelView: NSView {
       return (nil, nil, true)
     }
     if let path = shape.path, path.contains(clickPoint) {
-      var point = NSPoint(x: clickPoint.x - textView.textContainerInset.width - currentTheme.pagingOffset,
+      let point = NSPoint(x: clickPoint.x - textView.textContainerInset.width - currentTheme.pagingOffset,
                           y: clickPoint.y - textView.textContainerInset.height)
-      let fragment = textLayoutManager.textLayoutFragment(for: point)
-      if let fragment = fragment {
-        point = NSPoint(x: point.x - fragment.layoutFragmentFrame.minX,
-                        y: point.y - fragment.layoutFragmentFrame.minY)
-        index = textLayoutManager.offset(from: textLayoutManager.documentRange.location, to: fragment.rangeInElement.location)
-        for lineFragment in fragment.textLineFragments where lineFragment.typographicBounds.contains(point) {
-          point = NSPoint(x: point.x - lineFragment.typographicBounds.minX,
-                          y: point.y - lineFragment.typographicBounds.minY)
-          index += lineFragment.characterIndex(for: point)
-          if index >= preeditRange.location && index < preeditRange.upperBound {
-            preeditIndex = index
-          } else {
-            for i in 0..<candidateRanges.count {
-              let range = candidateRanges[i]
-              if index >= range.location && index < range.upperBound {
-                candidateIndex = i
-                break
-              }
+      if let index = characterIndex(at: point) {
+        if index >= preeditRange.location && index < preeditRange.upperBound {
+          preeditIndex = index
+        } else {
+          for i in 0..<candidateRanges.count {
+            let range = candidateRanges[i]
+            if index >= range.location && index < range.upperBound {
+              candidateIndex = i
+              break
             }
           }
-          break
         }
       }
     }
@@ -410,17 +436,16 @@ private extension SquirrelView {
   }
 
   // Split a multiline range into leading, complete-body, and trailing boxes.
-  func multilineRects(forRange range: NSTextRange, extraSurounding: Double, bounds: NSRect) -> (NSRect, NSRect, NSRect) {
+  func multilineRects(forRange range: NSRange, extraSurounding: Double, bounds: NSRect) -> (NSRect, NSRect, NSRect) {
     let edgeInset = currentTheme.edgeInset
     var lineRects = [NSRect]()
-    textLayoutManager.enumerateTextSegments(in: range, type: .selection, options: [.rangeNotRequired]) { _, rect, _, _ in
+    for rect in lineSegmentRects(forRange: range) {
       var newRect = rect
       newRect.origin.x += edgeInset.width
       newRect.origin.y += edgeInset.height
       newRect.size.height += currentTheme.linespace
       newRect.origin.y -= currentTheme.linespace / 2
       lineRects.append(newRect)
-      return true
     }
 
     var leadingRect = NSRect.zero
@@ -655,8 +680,8 @@ private extension SquirrelView {
 
     let effectiveRadius = max(0, theme.hilitedCornerRadius + 2 * extraExpansion / theme.hilitedCornerRadius * max(0, theme.cornerRadius - theme.hilitedCornerRadius))
 
-    if theme.linear, let highlightedTextRange = convert(range: highlightedRange) {
-      let (leadingRect, bodyRect, trailingRect) = multilineRects(forRange: highlightedTextRange, extraSurounding: separatorWidth, bounds: outerBox)
+    if theme.linear {
+      let (leadingRect, bodyRect, trailingRect) = multilineRects(forRange: highlightedRange, extraSurounding: separatorWidth, bounds: outerBox)
       var (highlightedPoints, highlightedPoints2, rightCorners, rightCorners2) = linearMultilineFor(body: bodyRect, leading: leadingRect, trailing: trailingRect)
 
       highlightedPoints = enlarge(vertex: highlightedPoints, by: extraExpansion)
@@ -673,8 +698,8 @@ private extension SquirrelView {
           resultingPath?.addPath(highlightedPath2)
         }
       }
-    } else if let highlightedTextRange = convert(range: highlightedRange) {
-      var highlightedRect = self.contentRect(range: highlightedTextRange)
+    } else {
+      var highlightedRect = contentRect(forRange: highlightedRange)
       if !nearEmpty(highlightedRect) {
         highlightedRect.size.width = backgroundRect.size.width
         highlightedRect.size.height += theme.linespace
@@ -699,8 +724,6 @@ private extension SquirrelView {
       } else {
         resultingPath = nil
       }
-    } else {
-      resultingPath = nil
     }
     return resultingPath
   }
@@ -723,8 +746,10 @@ private extension SquirrelView {
   func pagingLayer(theme: SquirrelTheme, preeditRect: CGRect) -> (CAShapeLayer, CGPath?, CGPath?) {
     let layer = CAShapeLayer()
     guard theme.showPaging && (canPageUp || canPageDown) else { return (layer, nil, nil) }
-    guard let firstCandidate = candidateRanges.first, let range = convert(range: firstCandidate) else { return (layer, nil, nil) }
-    var height = contentRect(range: range).height
+    guard let firstCandidate = candidateRanges.first, firstCandidate.length > 0 else { return (layer, nil, nil) }
+    let firstCandidateRect = contentRect(forRange: firstCandidate)
+    guard !nearEmpty(firstCandidateRect) else { return (layer, nil, nil) }
+    var height = firstCandidateRect.height
     let preeditHeight = max(0, preeditRect.height + theme.preeditLinespace / 2 + theme.hilitedCornerRadius / 2 - theme.edgeInset.height) + theme.edgeInset.height - theme.linespace / 2
     height += theme.linespace
     let radius = min(0.5 * theme.pagingOffset, 2 * height / 9)
@@ -752,5 +777,95 @@ private extension SquirrelView {
       layer.addSublayer(upLayer)
     }
     return (layer, downPath, upPath)
+  }
+}
+
+// MARK: - Text layout bridge (TextKit 2 on macOS 12+, TextKit 1 on older systems)
+
+extension SquirrelView {
+  func ensureLayout() {
+    if #available(macOS 12.0, *) {
+      textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+    } else if let layoutManager = textView.layoutManager, let container = textView.textContainer {
+      layoutManager.ensureLayout(for: container)
+    }
+  }
+
+  func setAttributedText(_ text: NSAttributedString, vertical: Bool) {
+    if #available(macOS 12.0, *) {
+      textView.textContentStorage?.attributedString = text
+      textView.setLayoutOrientation(vertical ? .vertical : .horizontal)
+    } else if vertical {
+      // TextKit 1 has no layout orientation: ask for vertical glyph forms instead, the container itself is rotated by the panel.
+      let verticalText = NSMutableAttributedString(attributedString: text)
+      verticalText.addAttribute(.verticalGlyphForm, value: 1, range: NSRange(location: 0, length: verticalText.length))
+      textView.textStorage?.setAttributedString(verticalText)
+    } else {
+      textView.textStorage?.setAttributedString(text)
+    }
+  }
+
+  // Bounding box of all text segments covered by the character range.
+  func contentRect(forRange range: NSRange) -> NSRect {
+    if #available(macOS 12.0, *) {
+      guard let textRange = convert(range: range) else { return .zero }
+      return contentRect(forTextRange: textRange)
+    }
+    var union = NSRect.null
+    for rect in lineSegmentRects(forRange: range) where !nearEmpty(rect) {
+      union = union.union(rect)
+    }
+    return union.isNull ? .zero : union
+  }
+
+  // One rect per laid out line fragment of the character range, in text container coordinates.
+  func lineSegmentRects(forRange range: NSRange) -> [NSRect] {
+    if #available(macOS 12.0, *) {
+      guard let textRange = convert(range: range) else { return [] }
+      var rects = [NSRect]()
+      textLayoutManager.enumerateTextSegments(in: textRange, type: .selection, options: [.rangeNotRequired]) { _, rect, _, _ in
+        rects.append(rect)
+        return true
+      }
+      return rects
+    }
+    guard let layoutManager = textView.layoutManager, let container = textView.textContainer, range.length > 0 else { return [] }
+    let glyphRange = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+    guard glyphRange.length > 0 else { return [] }
+    var rects = [NSRect]()
+    layoutManager.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, lineGlyphRange, _ in
+      let clipped = NSIntersectionRange(lineGlyphRange, glyphRange)
+      if clipped.length > 0 {
+        var rect = layoutManager.boundingRect(forGlyphRange: clipped, in: container)
+        rect.origin.y = usedRect.minY
+        rect.size.height = usedRect.height
+        rects.append(rect)
+      }
+    }
+    return rects
+  }
+
+  // Character index under a point given in text container coordinates.
+  func characterIndex(at point: NSPoint) -> Int? {
+    if #available(macOS 12.0, *) {
+      guard let fragment = textLayoutManager.textLayoutFragment(for: point) else { return nil }
+      let fragmentPoint = NSPoint(x: point.x - fragment.layoutFragmentFrame.minX, y: point.y - fragment.layoutFragmentFrame.minY)
+      var index = textLayoutManager.offset(from: textLayoutManager.documentRange.location, to: fragment.rangeInElement.location)
+      for lineFragment in fragment.textLineFragments where lineFragment.typographicBounds.contains(fragmentPoint) {
+        let linePoint = NSPoint(x: fragmentPoint.x - lineFragment.typographicBounds.minX,
+                                y: fragmentPoint.y - lineFragment.typographicBounds.minY)
+        index += lineFragment.characterIndex(for: linePoint)
+        return index
+      }
+      return nil
+    }
+    guard let layoutManager = textView.layoutManager, let container = textView.textContainer else { return nil }
+    guard layoutManager.usedRect(for: container).contains(point) else { return nil }
+    var fraction: CGFloat = 0
+    let glyphIndex = layoutManager.glyphIndex(for: point, in: container, fractionOfDistanceThroughGlyph: &fraction)
+    var index = layoutManager.characterIndexForGlyph(at: glyphIndex)
+    let length = (textView.string as NSString).length
+    if fraction > 0.5 && index < length { index += 1 }
+    return min(index, length)
   }
 }
