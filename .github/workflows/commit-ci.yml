@@ -9,7 +9,9 @@ permissions:
   contents: write
 jobs:
   build:
-    runs-on: macos-26
+    # macos-26 (arm64) 池连续两轮 15 分钟抢不到 host（ annotations: job was not acquired by Runner of type hosted ）
+    # 改用 x64 标签 macos-26-intel；该镜像同样装了 Xcode 26.5（runner-images macos-26-Readme 实测）
+    runs-on: macos-26-intel
     steps:
       - name: Set Xcode version
         uses: maxim-lobanov/setup-xcode@v1
