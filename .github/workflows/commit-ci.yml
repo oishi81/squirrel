@@ -40,19 +40,21 @@ jobs:
           set -o pipefail
           ./action-build.sh package 2>&1 | tee -a "$RUNNER_TEMP/ci.log"
 
-      # codesign --deep 只给 Mach-O/bundle 签名，会跳过 Contents/MacOS 里的 shell 脚本
-      # （plum 的 rime-install），导致整包 `codesign --verify --deep --strict` 失败：
-      #   "code object is not signed at all. In subcomponent: .../Contents/MacOS/rime-install"
-      # macOS 10.15 的 imklauncher 会校验 bundle 签名，签名坏了就点输入法没反应（进程都起不来）。
-      # 这里先给这些脚本补签，再整包重签，最后重打 pkg。
-      - name: Re-sign bundle (sign script subcomponents) and rebuild pkg
+      # 坑：pkgbuild/productbuild 不保留扩展属性(xattr)，而脚本的 ad-hoc 签名只能存 xattr，
+      # 所以「给 rime-install 补 sign」在打包后照样丢：装到 /Library/Input Methods 后
+      # `codesign --verify --deep --strict` 又报 "code object is not signed at all / rime-install"，
+      # 10.15 的 imklauncher 校验 bundle 签名 → 点输入法没反应。
+      # 解法：把非 Mach-O 文件移出 Contents/MacOS（codesign 只把 Mach-O / 已知代码位置当代码），
+      # 放到 Contents/SharedSupport 当普通资源，由 app 的 CodeResources 哈希封存，永久有效。
+      - name: Fix bundle signature (relocate non-Mach-O out of Contents/MacOS) and rebuild pkg
         run: |
           set -euo pipefail
           APP="build/Build/Products/Release/Squirrel.app"
+          mkdir -p "$APP/Contents/SharedSupport"
           for f in "$APP"/Contents/MacOS/*; do
             if ! file "$f" | grep -q 'Mach-O'; then
-              echo "signing script subcomponent: $f"
-              codesign --force --sign - "$f"
+              echo "relocating non-Mach-O subcomponent: $f"
+              mv "$f" "$APP/Contents/SharedSupport/"
             fi
           done
           codesign --force --deep --sign - --entitlements resources/Squirrel.entitlements "$APP"
