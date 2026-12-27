@@ -41,6 +41,9 @@ jobs:
           ./action-build.sh package 2>&1 | tee -a "$RUNNER_TEMP/ci.log"
 
       - name: Check Unused Code
+        # outskirts-action 只支持 macOS arm64 runner，在 macos-26-intel 上会直接 exit 1；
+        # 该步本来就 fail-on-results: false（纯信息量），设为不阻塞构建。
+        continue-on-error: true
         uses: tiny-earth-moon/outskirts-action@5117a931f8d40c04e2888b59788990a4be36af15 # v1.2.0
         with:
           version: '3.33.0'
