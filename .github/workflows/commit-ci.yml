@@ -40,6 +40,25 @@ jobs:
           set -o pipefail
           ./action-build.sh package 2>&1 | tee -a "$RUNNER_TEMP/ci.log"
 
+      # codesign --deep 只给 Mach-O/bundle 签名，会跳过 Contents/MacOS 里的 shell 脚本
+      # （plum 的 rime-install），导致整包 `codesign --verify --deep --strict` 失败：
+      #   "code object is not signed at all. In subcomponent: .../Contents/MacOS/rime-install"
+      # macOS 10.15 的 imklauncher 会校验 bundle 签名，签名坏了就点输入法没反应（进程都起不来）。
+      # 这里先给这些脚本补签，再整包重签，最后重打 pkg。
+      - name: Re-sign bundle (sign script subcomponents) and rebuild pkg
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release/Squirrel.app"
+          for f in "$APP"/Contents/MacOS/*; do
+            if ! file "$f" | grep -q 'Mach-O'; then
+              echo "signing script subcomponent: $f"
+              codesign --force --sign - "$f"
+            fi
+          done
+          codesign --force --deep --sign - --entitlements resources/Squirrel.entitlements "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          bash package/make_package build
+
       - name: Check Unused Code
         # outskirts-action 只支持 macOS arm64 runner，在 macos-26-intel 上会直接 exit 1；
         # 该步本来就 fail-on-results: false（纯信息量），设为不阻塞构建。
