@@ -1,6 +1,13 @@
 #!/bin/bash
 set -e
 
+# 下面的 `Squirrel --build` 会在 app 包内的 Contents/SharedSupport 里生成 build/、installation.yaml、
+# user.yaml；安装后才往 bundle 里写文件会破坏 app 的签名 seal（codesign --verify 报
+# "a sealed resource is missing or invalid"），而 macOS 10.15 的 imklauncher 会校验 bundle 签名 →
+# 装完点输入法没反应。这里不做预编译（和 `make install` 一样），词典由 Squirrel 首次启动时
+# 在用户目录 ~/Library/Rime 里构建。
+export RIME_NO_PREBUILD=1
+
 login_user=`/usr/bin/stat -f%Su /dev/console`
 squirrel_app_root="${DSTROOT}/Squirrel.app"
 squirrel_executable="${squirrel_app_root}/Contents/MacOS/Squirrel"

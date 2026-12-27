@@ -60,6 +60,12 @@ jobs:
           codesign --force --deep --sign - --entitlements resources/Squirrel.entitlements "$APP"
           codesign --verify --deep --strict --verbose=2 "$APP"
           bash package/make_package build
+          # 从打好的 pkg 里解出 payload 再验一次（这才是用户真正装进去的东西）
+          rm -rf /tmp/pkgcheck
+          pkgutil --expand-full package/Squirrel.pkg /tmp/pkgcheck > /dev/null
+          APPX=$(find /tmp/pkgcheck -maxdepth 5 -type d -name Squirrel.app | head -1)
+          echo "verify payload from pkg: $APPX"
+          codesign --verify --deep --strict --verbose=2 "$APPX"
 
       - name: Check Unused Code
         # outskirts-action 只支持 macOS arm64 runner，在 macos-26-intel 上会直接 exit 1；
