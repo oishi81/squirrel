@@ -120,15 +120,15 @@ private extension SquirrelConfig {
   }
 
   func color(from colorStr: String, inSpace colorSpace: SquirrelTheme.RimeColorSpace) -> NSColor? {
-    if let matched = try? /0x([A-Fa-f0-9]{2})([A-Fa-f0-9]{2})([A-Fa-f0-9]{2})([A-Fa-f0-9]{2})/.wholeMatch(in: colorStr) {
-      let (_, alpha, blue, green, red) = matched.output
-      return color(alpha: Int(alpha, radix: 16)!, red: Int(red, radix: 16)!, green: Int(green, radix: 16)!, blue: Int(blue, radix: 16)!, colorSpace: colorSpace)
-    } else if let matched = try? /0x([A-Fa-f0-9]{2})([A-Fa-f0-9]{2})([A-Fa-f0-9]{2})/.wholeMatch(in: colorStr) {
-      let (_, blue, green, red) = matched.output
-      return color(alpha: 255, red: Int(red, radix: 16)!, green: Int(green, radix: 16)!, blue: Int(blue, radix: 16)!, colorSpace: colorSpace)
-    } else {
-      return nil
+    // Avoid Swift Regex literals (macOS 13+). Rime colors are 0xAABBGGRR or 0xBBGGRR.
+    guard colorStr.hasPrefix("0x") else { return nil }
+    let hex = Array(colorStr.dropFirst(2))
+    guard (hex.count == 8 || hex.count == 6), hex.allSatisfy({ $0.isHexDigit }) else { return nil }
+    let bytes = stride(from: 0, to: hex.count, by: 2).map { Int(String(hex[$0..<($0 + 2)]), radix: 16)! }
+    if bytes.count == 4 {
+      return color(alpha: bytes[0], red: bytes[3], green: bytes[2], blue: bytes[1], colorSpace: colorSpace)
     }
+    return color(alpha: 255, red: bytes[2], green: bytes[1], blue: bytes[0], colorSpace: colorSpace)
   }
 
   func color(alpha: Int, red: Int, green: Int, blue: Int, colorSpace: SquirrelTheme.RimeColorSpace) -> NSColor {

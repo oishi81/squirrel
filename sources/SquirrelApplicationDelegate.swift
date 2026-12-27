@@ -125,7 +125,9 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
         if let msgText = msgText {
           content.subtitle = msgText
         }
-        content.interruptionLevel = .active
+        if #available(macOS 12.0, *) {
+          content.interruptionLevel = .active
+        }
         let request = UNNotificationRequest(identifier: Self.notificationIdentifier, content: content, trigger: nil)
         center.add(request) { error in
           if let error = error {
@@ -140,7 +142,7 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
     createDirIfNotExist(path: SquirrelApp.userDir)
     createDirIfNotExist(path: SquirrelApp.logDir)
     // Expose the log directory to librime plugins.
-    setenv("RIME_LOG_DIR", SquirrelApp.logDir.path(), 1)
+    setenv("RIME_LOG_DIR", SquirrelApp.logDir.path, 1)
     // swiftlint:disable identifier_name
     let notification_handler: @convention(c) (UnsafeMutableRawPointer?, RimeSessionId, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Void = notificationHandler
     let context_object = Unmanaged.passUnretained(self).toOpaque()
@@ -149,8 +151,8 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
 
     var squirrelTraits = RimeTraits.rimeStructInit()
     squirrelTraits.setCString(Bundle.main.sharedSupportPath!, to: \.shared_data_dir)
-    squirrelTraits.setCString(SquirrelApp.userDir.path(), to: \.user_data_dir)
-    squirrelTraits.setCString(SquirrelApp.logDir.path(), to: \.log_dir)
+    squirrelTraits.setCString(SquirrelApp.userDir.path, to: \.user_data_dir)
+    squirrelTraits.setCString(SquirrelApp.logDir.path, to: \.log_dir)
     squirrelTraits.setCString("Squirrel", to: \.distribution_code_name)
     squirrelTraits.setCString("鼠鬚管", to: \.distribution_name)
     squirrelTraits.setCString(Bundle.main.object(forInfoDictionaryKey: kCFBundleVersionKey as String) as! String, to: \.distribution_version)
@@ -201,7 +203,7 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
   // Detect repeated launches that may indicate a bad configuration loop.
   func problematicLaunchDetected() -> Bool {
     var detected = false
-    let logFile = FileManager.default.temporaryDirectory.appendingPathComponent("squirrel_launch.json", conformingTo: .json)
+    let logFile = FileManager.default.temporaryDirectory.appendingPathComponent("squirrel_launch.json")
     do {
       let archive = try Data(contentsOf: logFile, options: [.uncached])
       let decoder = JSONDecoder()
@@ -219,7 +221,7 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
     do {
       let encoder = JSONEncoder()
       encoder.dateEncodingStrategy = .millisecondsSince1970
-      let record = try encoder.encode(Date.now)
+      let record = try encoder.encode(Date())
       try record.write(to: logFile)
     } catch {
       print("Error occurred during saving launch time to archive: \(error.localizedDescription)")
@@ -439,11 +441,11 @@ private extension SquirrelApplicationDelegate {
 
   func createDirIfNotExist(path: URL) {
     let fileManager = FileManager.default
-    if !fileManager.fileExists(atPath: path.path()) {
+    if !fileManager.fileExists(atPath: path.path) {
       do {
         try fileManager.createDirectory(at: path, withIntermediateDirectories: true)
       } catch {
-        print("Error creating user data directory: \(path.path())")
+        print("Error creating user data directory: \(path.path)")
       }
     }
   }

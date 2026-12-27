@@ -122,7 +122,7 @@ final class SquirrelPanel: NSPanel {
         if scrollTime.timeIntervalSinceNow < -1 {
           scrollDirection = .zero
         }
-        scrollTime = .now
+        scrollTime = Date()
         if (scrollDirection.dy >= 0 && event.scrollingDeltaY > 0) || (scrollDirection.dy <= 0 && event.scrollingDeltaY < 0) {
           scrollDirection.dy += event.scrollingDeltaY
         } else {
